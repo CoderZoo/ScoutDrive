@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0e1b2c">
+<title>Scout</title>
+<style>
+:root{--bg:#0e1b2c;--card:#172a43;--ink:#eef4fb;--mute:#93a9c4;--go:#ffc21a;--stop:#ef4146;--ok:#3ddc97}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;user-select:none;-webkit-user-select:none;padding:env(safe-area-inset-top) 0 120px}
+main{max-width:520px;margin:auto;padding:14px}
+header,.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}
+header h1{flex:1;margin:0;font-size:28px;letter-spacing:-.5px}
+#dot{width:12px;height:12px;border-radius:50%;background:var(--stop)}.on #dot{background:var(--ok)}
+button,input{font:inherit;color:var(--ink)}
+button{border:0;border-radius:14px;background:var(--card);padding:13px 10px;font-weight:700}
+button.sel{background:var(--ink);color:var(--bg)}button.go{background:var(--go);color:var(--bg)}
+#status{color:var(--mute);min-height:24px}
+input#pin{background:var(--card);border:0;border-radius:14px;padding:13px}
+.card{background:var(--card);border-radius:20px;padding:14px;margin:12px 0}.card button{background:var(--bg)}.card button.sel{background:var(--ink)}
+#pad{touch-action:none;position:relative;width:100%;max-width:320px;aspect-ratio:1;margin:12px auto;border-radius:50%;background:radial-gradient(circle,#24405f 0 30%,#1b304c 31% 64%,var(--card) 65%);border:3px solid #2e4a6c}
+#knob{position:absolute;left:50%;top:50%;width:92px;height:92px;margin:-46px;border-radius:50%;background:var(--go);box-shadow:0 8px 20px #0008;pointer-events:none}
+#cross{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}#cross button{height:88px;font-size:30px;touch-action:none}
+meter{width:100%;height:14px}
+input[type=range]{width:100%;accent-color:var(--go)}
+#stop{position:fixed;left:14px;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));background:var(--stop);font-size:24px;padding:20px;box-shadow:0 6px 24px #0009}
+[hidden]{display:none!important}
+@media(orientation:landscape) and (max-height:600px){#pad{max-width:230px}}
+</style>
+<main>
+<header><span id="dot"></span><h1>Scout</h1><button id="connect" class="go">Connect</button></header>
+<p id="status" role="status">Enter your PIN, then tap Connect.</p>
+<input id="pin" type="password" inputmode="numeric" placeholder="Rover PIN" aria-label="Rover PIN" style="width:100%">
+<nav class="row card"><button data-tab="drive" class="sel">Drive</button><button data-tab="test">Wheels</button><button data-tab="setup">Setup</button></nav>
+<button id="arm" class="go" style="width:100%">Arm motors</button>
+<section id="drive">
+<div class="card"><div class="row" id="speeds"><button data-s="0.45">Slow</button><button data-s="0.7">Medium</button><button data-s="1" class="sel">Full</button></div></div>
+<div class="row"><button data-mode="pad" class="sel">Joystick</button><button data-mode="cross">Buttons</button></div>
+<div id="pad" aria-label="Joystick"><div id="knob"></div></div>
+<div id="cross" hidden><i></i><button data-d="0,1" aria-label="Forward">▲</button><i></i><button data-d="-1,0" aria-label="Left">◀</button><i></i><button data-d="1,0" aria-label="Right">▶</button><i></i><button data-d="0,-1" aria-label="Back">▼</button></div>
+<div class="row"><label>Left<meter id="ml" max="100" value="0"></meter></label><label>Right<meter id="mr" max="100" value="0"></meter></label></div>
+</section>
+<section id="test" hidden><div class="card"><p>Lift the wheels. Arm, then tap one.</p>
+<div class="row"><button data-t="1">Front left</button><button data-t="3">Front right</button></div><br>
+<div class="row"><button data-t="2">Rear left</button><button data-t="4">Rear right</button></div></div></section>
+<section id="setup" hidden><div class="card"><p>Tap STOP before changing these.</p>
+<label>Top power <b id="Mv"></b><input type="range" id="M" min="40" max="100"></label>
+<label>Start boost <b id="Kv"></b><input type="range" id="K" min="0" max="100"></label>
+<label>Straighten <b id="Bv"></b><input type="range" id="B" min="-30" max="30"></label>
+<p>Reverse a wheel (1 front left, 2 rear left, 3 front right, 4 rear right)</p>
+<div class="row"><button data-i="1">1</button><button data-i="2">2</button><button data-i="3">3</button><button data-i="4">4</button></div><p id="inv"></p></div></section>
+</main>
+<button id="stop">STOP</button>
+<script>
+const $=i=>document.getElementById(i),all=q=>[...document.querySelectorAll(q)],U=n=>`5c0a000${n}-7b1e-4f7a-9c55-2f6d1a8e0001`;
+let dev,rx,armed=false,x=0,y=0,held=false,limit=1,q=Promise.resolve(),waiting=0,trying=false;
+const say=t=>$('status').textContent=t;
+try{$('pin').value=localStorage.getItem('pin')||''}catch(e){}
+function send(m,skip){
+ if(!rx||(skip&&waiting))return;waiting++;const c=rx;
+ q=q.then(()=>c.writeValue(new TextEncoder().encode(m))).catch(()=>say('Message not sent.')).finally(()=>waiting--);
+}
+async function link(){
+ const s=await(await dev.gatt.connect()).getPrimaryService(U(1)),t=await s.getCharacteristic(U(3));
+ t.oncharacteristicvaluechanged=e=>paint(new TextDecoder().decode(e.target.value).split(','));
+ await t.startNotifications();rx=await s.getCharacteristic(U(2));
+ document.body.classList.add('on');send('P,'+$('pin').value);
+}
+async function lost(){
+ rx=null;armed=false;release();document.body.classList.remove('on');
+ if(trying)return;trying=true;
+ for(let i=1;i<=4;i++){
+  say(`Link lost. Reconnecting ${i}/4…`);await new Promise(r=>setTimeout(r,1200));
+  try{await link();trying=false;return}catch(e){}
+ }
+ trying=false;say('Disconnected. Tap Connect.');
+}
+$('connect').onclick=async()=>{
+ if(trying)return;
+ try{
+  if(!navigator.bluetooth)throw Error('Bluetooth needs Chrome (Android) or Bluefy (iPhone) and an https link.');
+  if(dev){dev.removeEventListener('gattserverdisconnected',lost);dev.gatt.disconnect();rx=null}
+  dev=await navigator.bluetooth.requestDevice({filters:[{services:[U(1)]}]});
+  dev.addEventListener('gattserverdisconnected',lost);
+  try{localStorage.setItem('pin',$('pin').value)}catch(e){}
+  say('Connecting…');await link();
+ }catch(e){say(e.message)}
+};
+function paint([,a,ok,max,kick,inv,bal,rst]){
+ armed=a=='1';$('pin').hidden=ok=='1';
+ say(ok!='1'?'Wrong PIN. Fix it, then tap Connect.':(armed?'Armed. Ready to drive.':'Connected. Motors off.')+(rst=='9'?' Last reset: low voltage.':''));
+ $('arm').textContent=armed?'Armed':'Arm motors';$('arm').className=armed?'sel':'go';
+ for(const[k,v]of[['M',max],['K',kick],['B',bal]]){$(k).disabled=armed;if(document.activeElement!==$(k)){$(k).value=v;$(k+'v').textContent=v}}
+ $('inv').textContent='Reversed: '+([1,2,3,4].filter(i=>inv>>(i-1)&1).join(', ')||'none');
+}
+function drive(skip){
+ let l=y+x*.7,r=y-x*.7;const n=Math.max(1,Math.abs(l),Math.abs(r));
+ l=Math.round(l/n*100*limit);r=Math.round(r/n*100*limit);
+ $('ml').value=Math.abs(l);$('mr').value=Math.abs(r);send(`D,${l},${r}`,skip);
+}
+function release(){const was=held;held=false;x=y=0;$('knob').style.left=$('knob').style.top='50%';if(was)drive();$('ml').value=$('mr').value=0}
+function move(e){
+ const b=$('pad').getBoundingClientRect();let a=(e.clientX-b.left)/b.width*2-1,c=(e.clientY-b.top)/b.height*2-1;
+ const n=Math.max(1,Math.hypot(a,c)/.85);a/=n;c/=n;
+ $('knob').style.left=50+a*40+'%';$('knob').style.top=50+c*40+'%';
+ const shape=v=>Math.abs(v)<.1?0:Math.max(-1,Math.min(1,v/.85));x=shape(a);y=-shape(c);
+}
+function hold(el,start,moving){
+ el.onpointerdown=e=>{e.preventDefault();el.setPointerCapture(e.pointerId);if(!armed)return say('Arm the motors first.');held=true;start(e);drive();navigator.vibrate?.(15)};
+ el.onpointermove=e=>{if(held&&moving){moving(e)}};
+ el.onpointerup=el.onpointercancel=el.onlostpointercapture=release;
+ el.oncontextmenu=e=>e.preventDefault();
+}
+hold($('pad'),move,move);
+all('[data-d]').forEach(b=>hold(b,()=>[x,y]=b.dataset.d.split(',').map(Number)));
+setInterval(()=>{if(held)drive(true)},100);
+const stop=()=>{release();send('X')};
+$('stop').onclick=stop;document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+$('arm').onclick=()=>send('A');
+function pick(q,fn){all(q).forEach(b=>b.onclick=()=>{release();all(q).forEach(o=>o.classList.toggle('sel',o==b));fn(b.dataset)})}
+pick('[data-s]',d=>limit=+d.s);
+pick('[data-mode]',d=>{$('pad').hidden=d.mode!='pad';$('cross').hidden=d.mode!='cross'});
+pick('[data-tab]',d=>all('section').forEach(s=>s.hidden=s.id!=d.tab));
+all('[data-t]').forEach(b=>b.onclick=()=>send('T,'+b.dataset.t));
+all('[data-i]').forEach(b=>b.onclick=()=>send('I,'+b.dataset.i));
+['M','K','B'].forEach(k=>{$(k).oninput=()=>$(k+'v').textContent=$(k).value;$(k).onchange=()=>{send(k+','+$(k).value);$(k).blur()}});
+navigator.serviceWorker?.register('sw.js').catch(()=>{});
+</script>
+</html>
